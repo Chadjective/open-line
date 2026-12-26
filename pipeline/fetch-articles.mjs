@@ -12,13 +12,16 @@ import { readFileSync, existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Parser from 'rss-parser';
+import { annotate } from './annotate.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = resolve(__dirname, '..');
 
+const USER_AGENT = 'OpenLineBot/1.0 (+https://chadjective.github.io/open-line/)';
+
 const parser = new Parser({
   timeout: 20000,
-  headers: { 'User-Agent': 'OpenLineBot/1.0 (+https://openline.ca)' },
+  headers: { 'User-Agent': USER_AGENT },
   customFields: { item: [['content:encoded', 'contentEncoded']] },
 });
 
@@ -38,7 +41,12 @@ export function loadInstance(instanceId) {
   const held = existsSync(heldPath)
     ? JSON.parse(readFileSync(heldPath, 'utf8'))
     : { instance_id: instanceId, articles: [] };
-  return { dir, articlesPath, heldPath, config, existing, held };
+  // Stories the model judged irrelevant to this official — "seen" for the same reason.
+  const skippedPath = resolve(dir, 'skipped.json');
+  const skipped = existsSync(skippedPath)
+    ? JSON.parse(readFileSync(skippedPath, 'utf8'))
+    : { instance_id: instanceId, articles: [] };
+  return { dir, articlesPath, heldPath, skippedPath, config, existing, held, skipped };
 }
 
 const slug = (s) =>
@@ -84,7 +92,7 @@ async function fetchPageBody(url) {
   try {
     const res = await fetch(url, {
       signal: ctrl.signal,
-      headers: { 'User-Agent': 'OpenLineBot/1.0 (+https://openline.ca)' },
+      headers: { 'User-Agent': USER_AGENT },
     });
     if (!res.ok) {
       // Abandoned response bodies hold sockets open and can keep the process alive — cancel.
@@ -108,10 +116,13 @@ async function bestBody(item, link) {
 }
 
 export async function fetchFreshArticles(instanceId) {
-  const { config, existing, held } = loadInstance(instanceId);
-  const seen = new Set([...existing.articles, ...held.articles].map((a) => a.id));
+  const { config, existing, held, skipped } = loadInstance(instanceId);
+  const seen = new Set(
+    [...existing.articles, ...held.articles, ...skipped.articles].map((a) => a.id),
+  );
 
   const entries = [];
+  let failedFeeds = 0;
   for (const source of config.rss_sources) {
     try {
       const feed = await parser.parseURL(source.url);
@@ -119,9 +130,12 @@ export async function fetchFreshArticles(instanceId) {
         entries.push({ item, sourceName: source.name });
       }
     } catch (err) {
-      console.warn(`  [${instanceId}] feed failed: ${source.name} — ${err.message}`);
+      failedFeeds += 1;
+      annotate('warning', `[${instanceId}] feed failed: ${source.name} — ${err.message}`);
     }
   }
+  // One dead feed is survivable; all of them means this site silently stops updating.
+  if (failedFeeds && failedFeeds === config.rss_sources.length) throw new Error('every news feed failed');
 
   const fresh = [];
   for (const { item, sourceName } of entries) {

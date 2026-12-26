@@ -16,7 +16,6 @@ on:
 
 permissions:
   contents: write # needed to commit the refreshed articles.json
-  models: read # free GitHub Models inference via the built-in GITHUB_TOKEN
   actions: write # needed to dispatch the deploy workflow after a feed commit
   issues: write # needed to open the daily human-review digest issue
 
@@ -43,7 +42,7 @@ jobs:
 
       - name: Run pipeline
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }} # free GitHub Models inference (no secret to add)
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }} # Settings → Secrets and variables → Actions
         run: |
           if [ -n "${{ github.event.inputs.instance }}" ]; then
             node pipeline/update.mjs "${{ github.event.inputs.instance }}"
@@ -51,11 +50,14 @@ jobs:
             node pipeline/update.mjs --all
           fi
 
+      # The pipeline exits non-zero if anything broke, but still writes whatever succeeded.
+      # `!cancelled()` publishes that work while the run itself stays red.
       - name: Commit refreshed feeds
         id: commit
+        if: ${{ !cancelled() }}
         run: |
           git config user.name  "open-line-bot"
-          git config user.email "bot@openline.ca"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if [ -z "$(git status --porcelain -- instances/ review/)" ]; then
             echo "No feed changes."
             echo "pushed=false" >> "$GITHUB_OUTPUT"
@@ -72,7 +74,7 @@ jobs:
       # The mixed-risk compromise: everything ungated auto-publishes on cadence, and a
       # human skims one digest issue per day — held items with reasons + what published.
       - name: Open review digest issue
-        if: steps.commit.outputs.pushed == 'true'
+        if: ${{ !cancelled() && steps.commit.outputs.pushed == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -90,7 +92,7 @@ jobs:
       # prevention), so publish the new feeds via an explicit workflow_dispatch — the
       # documented exception to that rule.
       - name: Trigger deploy
-        if: steps.commit.outputs.pushed == 'true'
+        if: ${{ !cancelled() && steps.commit.outputs.pushed == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run deploy.yml --ref main

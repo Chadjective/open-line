@@ -2,6 +2,7 @@
   "name": "Open Line",
   "tagline": "Read. Prep. Call. At every level.",
   "home_url": "../",
+  "corrections_url": "https://github.com/Chadjective/open-line/issues/new",
   "analytics": {
     "enabled": false,
     "provider": "plausible",
@@ -9,8 +10,8 @@
     "domain": ""
   },
   "siblings": [
-    { "instance_id": "calldoug", "platform_name": "CallDoug", "url": "https://calldoug.ca", "level": "provincial" },
-    { "instance_id": "callcarney", "platform_name": "CallCarney", "url": "https://callcarney.ca", "level": "federal" },
-    { "instance_id": "callchow", "platform_name": "CallChow", "url": "https://callchow.ca", "level": "municipal" }
+    { "instance_id": "calldoug", "platform_name": "CallDoug", "url": "../calldoug/", "level": "provincial" },
+    { "instance_id": "callcarney", "platform_name": "CallCarney", "url": "../callcarney/", "level": "federal" },
+    { "instance_id": "callchow", "platform_name": "CallChow", "url": "../callchow/", "level": "municipal" }
   ]
 }

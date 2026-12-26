@@ -13,14 +13,17 @@
 import { readdirSync, statSync, existsSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { annotate } from './annotate.mjs';
 import {
   prepareInstance,
   summarizeArticle,
   commitInstance,
   commitHeld,
+  commitSkipped,
   summarizeInstance,
   loadTemplate,
-  modelToken,
+  checkModel,
+  reportFailure,
 } from './summarize.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -51,15 +54,19 @@ if (!instances.length) {
   console.error('Usage: node pipeline/update.mjs (--all | <instance_id> ...) [--dry-run]');
   process.exit(1);
 }
-if (!dryRun && !modelToken()) {
-  console.error('No model token. Set GITHUB_TOKEN (with models:read) / GH_TOKEN, or run with --dry-run.');
-  process.exit(1);
+if (!dryRun) {
+  try {
+    await checkModel();
+  } catch (err) {
+    annotate('error', err.message);
+    process.exit(1);
+  }
 }
 
 console.log(`Open Line pipeline — ${dryRun ? 'DRY RUN' : 'live'} — instances: ${instances.join(', ')}\n`);
 
 let totalAdded = 0;
-let failures = 0;
+let failures = 0; // instances that broke, plus articles the provider failed on
 
 // Single-instance run (or dry run): no cross-post — keep it simple and side-effect-light.
 if (dryRun || instances.length === 1) {
@@ -68,9 +75,10 @@ if (dryRun || instances.length === 1) {
     try {
       const r = await summarizeInstance(id, { dryRun });
       totalAdded += r.added || 0;
+      failures += r.failed || 0;
     } catch (err) {
       failures += 1;
-      console.error(`  [${id}] FAILED: ${err.message}`);
+      annotate('error', `[${id}] FAILED: ${err.message}`);
     }
   }
 } else {
@@ -83,7 +91,7 @@ if (dryRun || instances.length === 1) {
       preps[id] = await prepareInstance(id);
     } catch (err) {
       failures += 1;
-      console.error(`  [${id}] prepare FAILED: ${err.message}`);
+      annotate('error', `[${id}] prepare FAILED: ${err.message}`);
     }
   }
   const live = Object.values(preps);
@@ -91,6 +99,7 @@ if (dryRun || instances.length === 1) {
 
   const newByInstance = Object.fromEntries(live.map((p) => [p.id, []]));
   const heldByInstance = Object.fromEntries(live.map((p) => [p.id, []]));
+  const skippedByInstance = Object.fromEntries(live.map((p) => [p.id, []]));
   const rawById = new Map(); // id -> raw article (with body), from any feed
   const haveIds = new Map(); // articleId -> Set of instance ids that have it
   const levelsById = new Map(); // articleId -> union of levels from PUBLISHED summaries
@@ -110,6 +119,7 @@ if (dryRun || instances.length === 1) {
       try {
         const enriched = await summarizeArticle(template, p.config, article);
         if (!enriched) {
+          skippedByInstance[p.id].push(article);
           console.log(`  [${p.id}] – skipped (irrelevant): ${article.title}`);
           continue;
         }
@@ -128,7 +138,7 @@ if (dryRun || instances.length === 1) {
         levelsById.set(article.id, prev);
         console.log(`  [${p.id}] ✓ ${article.title}  [levels: ${enriched.levels.join(', ') || 'n/a'}]`);
       } catch (err) {
-        console.error(`  [${p.id}] ✗ ${article.title} — ${err.message}`);
+        if (reportFailure(`[${p.id}] ✗ ${article.title}`, err)) failures += 1;
       }
     }
   }
@@ -157,7 +167,7 @@ if (dryRun || instances.length === 1) {
         newByInstance[targetId].push(enriched);
         console.log(`  → ${targetId}: cross-posted "${raw.title}"`);
       } catch (err) {
-        console.error(`  → ${targetId}: cross-post failed — ${err.message}`);
+        if (reportFailure(`→ ${targetId}: cross-post of "${raw.title}" failed`, err)) failures += 1;
       }
     }
   }
@@ -166,6 +176,7 @@ if (dryRun || instances.length === 1) {
   console.log('');
   let totalHeld = 0;
   for (const p of live) {
+    commitSkipped(p, skippedByInstance[p.id]);
     const h = commitHeld(p, heldByInstance[p.id]);
     totalHeld += h.held || 0;
     const r = commitInstance(p, newByInstance[p.id]);
@@ -213,7 +224,7 @@ if (dryRun || instances.length === 1) {
 
 console.log(`\nDone. ${totalAdded} new article(s) across ${instances.length} instance(s).`);
 if (failures) {
-  console.error(`${failures} instance(s) failed.`);
+  annotate('error', `${failures} failure(s) this run. Anything that succeeded was still written.`);
   process.exit(1);
 }
 // Exit explicitly: lingering keep-alive sockets/timers from feed + model fetches can hold the
